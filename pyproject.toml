@@ -5,9 +5,9 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "crisgi"
 authors = [
-    {name = "Lyu C., Jiang A., Ng K. H., Liu X., Chen L."},
+    {name = "Lyu C., Jiang A., Ng K. H., Liu X., Liu X., Chen L."},
 ]
-description = "Charting Critical Transient Gene Interactions in Disease Progression from Multi-modal Transcriptomics"
+description = "Charting critical transient gene interactions in disease progression across bulk, single-cell, and spatial transcriptomics"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.9"
