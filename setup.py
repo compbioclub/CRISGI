@@ -5,10 +5,10 @@ with open("README.md", "r", encoding="utf-8") as fh:
 
 setup(
     name='crisgi',
-    version='0.1.0',
-    author='Lyu C., Jiang A., Ng K. H., Liu X., Chen L.',
+    version='0.2.0',
+    author='Lyu C., Jiang A., Ng K. H., Liu X., Liu X., Chen L.',
     author_email='',
-    description='Charting Critical Transient Gene Interactions in Disease Progression from Multi-modal Transcriptomics',
+    description='Charting critical transient gene interactions in disease progression across bulk, single-cell, and spatial transcriptomics',
     long_description=long_description,
     long_description_content_type="text/markdown",
     url='https://github.com/compbioclub/CRISGI',
@@ -17,13 +17,13 @@ setup(
         'Bug Tracker': 'https://github.com/compbioclub/CRISGI/issues',
         'Source Code': 'https://github.com/compbioclub/CRISGI',
     },
-    packages=find_packages(),
+    packages=find_packages(include=['crisgi', 'crisgi.*']),
     include_package_data=True,
     package_data={
         'crisgi': ['*.pk'],
     },
     classifiers=[
-        "Development Status :: 3 - Alpha",
+        "Development Status :: 4 - Beta",
         "Intended Audience :: Science/Research",
         "License :: OSI Approved :: MIT License",
         "Operating System :: OS Independent",
@@ -32,6 +32,7 @@ setup(
         "Programming Language :: Python :: 3.10",
         "Programming Language :: Python :: 3.11",
         "Programming Language :: Python :: 3.12",
+        "Programming Language :: Python :: 3.13",
         "Topic :: Scientific/Engineering :: Bio-Informatics",
         "Topic :: Scientific/Engineering :: Medical Science Apps.",
     ],
