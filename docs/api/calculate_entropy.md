@@ -8,11 +8,14 @@ crisgi_obj.calculate_entropy(
     test_obss, 
     groupby, 
     ref_time, 
-    layer='log1p'
+    layer='log1p',
+    symmetric=True
 )
 ```
 
-Calculates the entropy changes of gene-gene interactions between a reference group and one or more test populations within a single-cell dataset. This function initializes the entropy data structure, computes entropy for the reference and test populations, and stores the results for downstream analysis. The entropy calculation can be performed using different interaction methods, including a product-based approach if specified.
+Calculates the entropy changes of gene-gene interactions between a reference group and one or more test populations within a bulk, single-cell, or spatial transcriptomics dataset. This function initializes the entropy data structure, computes entropy for the reference and test populations, and stores the results for downstream analysis.
+
+> **Compatibility Note (`symmetric` parameter):** By default (`symmetric=True`), node local Shannon entropy is computed across the full symmetric 1st-order neighborhood `N_1(mu)` of the undirected background network (eliminating alphabetical gene-order dependency). Pass `symmetric=False` to reproduce legacy upper-triangular column results.
 
 ## Parameters
 
@@ -23,6 +26,7 @@ Calculates the entropy changes of gene-gene interactions between a reference gro
 | groupby   | str             | The column name in `obs` used to group observations (e.g., experimental condition, batch).   |
 | ref_time  | str or int      | Reference time point or label, used for naming output layers.                                |
 | layer     | str, optional   | Name of the data layer in AnnData to use for calculations (default: `'log1p'`).              |
+| symmetric | bool, optional  | Whether to symmetrize the affinity matrix across the full undirected neighborhood before computing node Shannon entropy (default: `True`). Set to `False` for legacy upper-triangular behavior. |
 
 ## Return type
 

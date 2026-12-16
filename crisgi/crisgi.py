@@ -4,7 +4,7 @@ from crisgi.cnn.CNNModel import CNNModel
 from crisgi.logistic.LogisticModel import LogisticModel
 import scanpy as sc
 import anndata as ad
-from scipy.sparse import csr_matrix, issparse
+from scipy.sparse import csr_matrix, issparse, triu as sp_triu
 from scipy.stats import ttest_1samp, wilcoxon
 from pyseat.SEAT import SEAT
 import seaborn as sns
@@ -108,23 +108,113 @@ class CRISGI():
                     raise ValueError(f'bg_net_method {bg_net_method} is not supported!')
                     
         else:
-            bg_net = csr_matrix(np.triu(self.adata.varm['bg_net']))
+            existing_bg = self.adata.varm['bg_net']
+            bg_net = sp_triu(existing_bg, format='csr') if issparse(existing_bg) else csr_matrix(np.triu(existing_bg))
         self.adata.varm['bg_net'] = bg_net 
         print_msg(f'The number of edge for bg_net is {bg_net.count_nonzero()}.')
+
+    def _resolve_obs_indices(self, obs_sel, obs_name_to_i=None):
+        adata = self.adata
+        n_obs = adata.n_obs
+        if isinstance(obs_sel, (str, bytes)):
+            obs_list = [obs_sel]
+        elif isinstance(obs_sel, (int, np.integer)) and not isinstance(obs_sel, (bool, np.bool_)):
+            obs_list = [obs_sel]
+        elif isinstance(obs_sel, pd.Series) and obs_sel.dtype == bool:
+            if not obs_sel.index.equals(adata.obs_names):
+                obs_sel = obs_sel.reindex(adata.obs_names, fill_value=False)
+            return np.flatnonzero(obs_sel.to_numpy()).tolist()
+        else:
+            arr = np.asarray(obs_sel) if not isinstance(obs_sel, list) else None
+            if arr is not None and arr.dtype == bool:
+                if arr.ndim != 1 or len(arr) != n_obs:
+                    raise ValueError(f"Boolean mask length {len(arr)} does not match n_obs {n_obs}.")
+                return np.flatnonzero(arr).tolist()
+            obs_list = obs_sel if isinstance(obs_sel, list) else list(obs_sel)
+
+        if len(obs_list) == 0:
+            return []
+
+        if all(isinstance(x, (int, np.integer)) and not isinstance(x, (bool, np.bool_)) for x in obs_list):
+            resolved = []
+            for x in obs_list:
+                idx = int(x)
+                if idx < 0:
+                    idx += n_obs
+                if idx < 0 or idx >= n_obs:
+                    raise IndexError(f"Observation index {x} out of bounds for n_obs={n_obs}.")
+                resolved.append(idx)
+            return resolved
+
+        if obs_name_to_i is None:
+            if not adata.obs_names.is_unique:
+                return adata[obs_list, :].obs['i'].tolist()
+            obs_name_to_i = {name: idx for idx, name in enumerate(adata.obs_names)}
+        try:
+            return [obs_name_to_i[x] for x in obs_list]
+        except KeyError as exc:
+            raise KeyError(f"Observation {exc} not found in adata.obs_names.") from exc
 
     # CRISGI
     def init_edata(self, test_obss, headers, layer='log1p'):
         adata = self.adata
-        test_obss_is = [adata[test_obs, :].obs.i.tolist() for test_obs in test_obss]
-        adata = self.adata
+        if test_obss is None or len(test_obss) == 0:
+            raise ValueError("test_obss must be a non-empty sequence of test populations.")
+        obs_name_to_i = (
+            {name: idx for idx, name in enumerate(adata.obs_names)}
+            if adata.obs_names.is_unique else None
+        )
+        test_obss_is = []
+        for pop_idx, test_obs in enumerate(test_obss):
+            resolved = self._resolve_obs_indices(test_obs, obs_name_to_i=obs_name_to_i)
+            if len(resolved) == 0:
+                raise ValueError(
+                    f"Test population at index {pop_idx} is empty; each population must contain at least one observation."
+                )
+            test_obss_is.append(resolved)
+        self._test_obss_is = test_obss_is
+
         bg_net = adata.varm['bg_net']
         row, col = bg_net.nonzero()
         target_n = len(test_obss_is)
         interaction_n = bg_net.count_nonzero()
         edata = ad.AnnData(np.zeros((target_n, interaction_n)))
-        test_obs = list(chain.from_iterable(test_obss))
-        df = adata[test_obs, :].obs[headers].copy().drop_duplicates()
-        df.index = df['test']
+
+        if all(len(obs_is) == 1 for obs_is in test_obss_is):
+            flat_idx = [obs_is[0] for obs_is in test_obss_is]
+            df = adata.obs.iloc[flat_idx][headers].copy()
+        else:
+            rows = []
+            for ti, obs_is in enumerate(test_obss_is):
+                if len(obs_is) == 1:
+                    s = adata.obs.iloc[obs_is[0]]
+                    rows.append({h: s[h] for h in headers})
+                else:
+                    sub = adata.obs.iloc[obs_is]
+                    rec = {}
+                    for h in headers:
+                        col_vals = sub[h]
+                        if col_vals.nunique(dropna=False) == 1:
+                            rec[h] = col_vals.iloc[0]
+                        elif h == 'test':
+                            rec[h] = f'pop_{ti}'
+                        elif pd.api.types.is_numeric_dtype(col_vals.dtype) and not pd.api.types.is_bool_dtype(col_vals.dtype):
+                            rec[h] = col_vals.mean()
+                        else:
+                            modes = col_vals.mode(dropna=True)
+                            rec[h] = modes.iloc[0] if len(modes) > 0 else col_vals.iloc[0]
+                    rows.append(rec)
+            df = pd.DataFrame(rows, columns=headers)
+
+        if 'test' in df.columns:
+            idx = pd.Index(df['test'].astype(str))
+        elif all(len(obs_is) == 1 for obs_is in test_obss_is):
+            idx = pd.Index(adata.obs_names[[obs_is[0] for obs_is in test_obss_is]].astype(str))
+        else:
+            idx = pd.Index([f'pop_{ti}' for ti in range(target_n)])
+        if not idx.is_unique:
+            idx = ad.utils.make_index_unique(idx)
+        df.index = idx
         edata.obs = df
         edata.var_names = adata.var_names[row].astype(str) + self.sep + adata.var_names[col].astype(str)
         edata.var['gene1'] = adata.var_names[row]
@@ -135,31 +225,68 @@ class CRISGI():
         self.edata = edata
         print_msg(f'Init edata with obs {edata.shape[0]} and interaction {edata.shape[1]}')
 
-        self._calculate_edata_prod(layer=layer)
+        self._calculate_edata_prod(layer=layer, test_obss_is=test_obss_is)
 
 
-    def _calculate_edata_prod(self, layer='log1p', batch_size=1000):
+    def _calculate_edata_prod(self, layer='log1p', batch_size=1000, test_obss_is=None):
+        """Populate ``edata.layers['prod']`` aligned with ``test_obss_is``.
+
+        For single-observation populations, stores element-wise ``X1 * X2``; for
+        multi-observation grouped populations, stores the per-population mean
+        ``mean(X1 * X2)`` consistent with the population affinity definition.
+        """
         adata = self.adata
         edata = self.edata
 
         X = adata.layers[layer]  # shape: (n_obs, n_var)
         row = edata.var['gene1_i'].values
         col = edata.var['gene2_i'].values
-        n_obs, n_var = X.shape
+        n_obs, _ = X.shape
 
-        def process_batch(start, end):
-            X_batch = X[start:end]                 # (B, n_var)
-            if issparse(X_batch):
-                X_batch = X_batch.toarray()        # dense, only B rows
-            X1 = X_batch[:, row]                    # (B, n_pairs)
-            X2 = X_batch[:, col]                    # (B, n_pairs)
-            prod = X1 * X2                          # now genuinely element-wise
-            return prod 
+        if test_obss_is is None:
+            test_obss_is = getattr(self, '_test_obss_is', None)
+        if test_obss_is is None:
+            if edata.n_obs == n_obs and list(edata.obs_names) == list(adata.obs_names):
+                test_obss_is = [[i] for i in range(n_obs)]
+            else:
+                raise ValueError(
+                    "test_obss_is must be provided when edata observations do not correspond 1-to-1 with adata."
+                )
 
-        batches = [(i, min(i + batch_size, n_obs)) for i in range(0, n_obs, batch_size)]
-        results = [process_batch(start, end) for start, end in batches]
-        edata.layers['prod'] = np.vstack(results).astype(np.float32)
-        edata.layers['prod'] = edata.layers['prod']
+        if len(test_obss_is) != edata.n_obs:
+            raise ValueError(
+                f"Length of test_obss_is ({len(test_obss_is)}) must match edata.n_obs ({edata.n_obs})."
+            )
+        for ti, obs_is in enumerate(test_obss_is):
+            if len(obs_is) == 0:
+                raise ValueError(f"test_obss_is[{ti}] is empty; each population must contain at least one observation.")
+
+        n_pairs = len(row)
+        prod = np.empty((edata.n_obs, n_pairs), dtype=np.float32)
+
+        if all(len(obs_is) == 1 for obs_is in test_obss_is):
+            flat_idx = np.fromiter((obs_is[0] for obs_is in test_obss_is), dtype=np.intp, count=edata.n_obs)
+            for start in range(0, edata.n_obs, batch_size):
+                end = min(start + batch_size, edata.n_obs)
+                X_batch = X[flat_idx[start:end]]
+                if issparse(X_batch):
+                    X_batch = X_batch.toarray()
+                prod[start:end] = (X_batch[:, row] * X_batch[:, col]).astype(np.float32, copy=False)
+        else:
+            for ti, obs_is in enumerate(test_obss_is):
+                n_grp = len(obs_is)
+                acc = np.zeros(n_pairs, dtype=np.float64)
+                for start in range(0, n_grp, batch_size):
+                    sub_idx = obs_is[start:min(start + batch_size, n_grp)]
+                    X_sub = X[sub_idx, :]
+                    if issparse(X_sub):
+                        X_sub = X_sub.toarray()
+                    x1 = np.asarray(X_sub[:, row], dtype=np.float64)
+                    x2 = np.asarray(X_sub[:, col], dtype=np.float64)
+                    acc += (x1 * x2).sum(axis=0, dtype=np.float64)
+                prod[ti, :] = (acc / n_grp).astype(np.float32)
+
+        edata.layers['prod'] = prod
         print_msg(f'Populated edata prod')
 
 
@@ -171,21 +298,44 @@ class CRISGI():
 
     # CRISGI
     def load_bg_net_from_interactions(self, interactions):
+        """Construct an upper-triangular undirected background network from interaction strings.
+
+        Reverse-ordered gene pairs (``gene2_gene1``) are canonicalized to upper-triangular
+        order (``i < j``), and self-loop interactions (``gene_gene``) are excluded.
+        """
         print_msg('load bg_net by looping interactions.')
-        genes = np.array([r.split(self.sep) for r in interactions]).reshape(-1)
-        genes = list(set([g for g in genes if g in self.adata.var_names]))
-        if not genes:
+        var_set = set(self.adata.var_names)
+        parsed_pairs = []
+        candidate_genes = set()
+        for r in interactions:
+            parts = r.split(self.sep)
+            if len(parts) != 2:
+                raise ValueError(
+                    f"Invalid interaction '{r}': expected two gene names separated by '{self.sep}'."
+                )
+            g1, g2 = parts
+            parsed_pairs.append((g1, g2))
+            if g1 in var_set:
+                candidate_genes.add(g1)
+            if g2 in var_set:
+                candidate_genes.add(g2)
+        if not candidate_genes:
             raise ValueError('The genes in given interactions do not exists in adata!')
 
-        genes = np.sort(genes)
-        self.adata = self.adata[:, genes]
+        genes = np.sort(list(candidate_genes))
+        self.adata = self.adata[:, genes].copy()
+        self.adata.var['i'] = range(self.adata.shape[1])
         gene2i = {g: i for i, g in enumerate(genes)}
 
         bg_net = np.zeros((len(genes), len(genes)))
-        for r in interactions:
-            gene1, gene2 = r.split(self.sep)
-            if gene1 in genes and gene2 in genes:
-                bg_net[gene2i[gene1], gene2i[gene2]] = 1
+        for gene1, gene2 in parsed_pairs:
+            if gene1 in gene2i and gene2 in gene2i:
+                i, j = gene2i[gene1], gene2i[gene2]
+                if i == j:
+                    continue
+                if i > j:
+                    i, j = j, i
+                bg_net[i, j] = 1
         return bg_net
 
     # CRISGI
@@ -230,39 +380,41 @@ class CRISGI():
     # CRISGI
     def _loop_gene(self, genes, ref_genes, ref_gb_net):
         print_msg('load bg_net by looping genes.')
-        ref_genes2i = {g:i for i, g in enumerate(ref_genes)}
-        interactions = []
+        ref_genes2i = {g: i for i, g in enumerate(ref_genes)}
+        valid_local = [i for i, g in enumerate(genes) if g in ref_genes2i]
+        valid_ref = [ref_genes2i[genes[i]] for i in valid_local]
         bg_net = np.zeros((len(genes), len(genes)))
-        for i, gene1 in enumerate(genes):
-            if gene1 not in ref_genes:
-                continue
-            for j, gene2 in enumerate(genes):
-                if gene2 not in ref_genes:
-                    continue
-                if i > j:
-                    continue
-                ref_gene1_i = ref_genes2i[gene1]
-                ref_gene2_i = ref_genes2i[gene2]
-                if ref_gb_net[ref_gene1_i, ref_gene2_i] >= self.bg_net_score_cutoff:
-                    bg_net[i, j] = ref_gb_net[ref_gene1_i, ref_gene2_i]
-                    interactions.append(f'{gene1}{self.sep}{gene2}')
+        interactions = []
+        if not valid_local:
+            return bg_net, interactions
+        sub = ref_gb_net[valid_ref, :][:, valid_ref].tocoo()
+        local_arr = np.asarray(valid_local, dtype=int)
+        li = local_arr[sub.row]
+        lj = local_arr[sub.col]
+        mask = (li <= lj) & (sub.data != 0) & (sub.data >= self.bg_net_score_cutoff)
+        li, lj, vals = li[mask], lj[mask], sub.data[mask]
+        if li.size:
+            order = np.lexsort((lj, li))
+            li, lj, vals = li[order], lj[order], vals[order]
+            bg_net[li, lj] = vals
+            interactions = [f'{genes[i]}{self.sep}{genes[j]}' for i, j in zip(li, lj)]
         return bg_net, interactions
 
     # CRISGI
     def _loop_bg_net(self, genes, ref_genes, ref_gb_net):
         print_msg('load bg_net by looping bg_net.')
-        genes2i = {g:i for i, g in enumerate(genes)}
+        genes2i = {g: i for i, g in enumerate(genes)}
         interactions = []
         bg_net = np.zeros((len(genes), len(genes)))
-        row, col = ref_gb_net.nonzero()
-        for ref_gene1_i, ref_gene2_i in zip(row, col):
+        coo = ref_gb_net.tocoo()
+        mask = (coo.data != 0) & (coo.data >= self.bg_net_score_cutoff)
+        for ref_gene1_i, ref_gene2_i, val in zip(coo.row[mask], coo.col[mask], coo.data[mask]):
             gene1, gene2 = ref_genes[ref_gene1_i], ref_genes[ref_gene2_i]
-            if (gene1 not in genes) or (gene2 not in genes):
+            if (gene1 not in genes2i) or (gene2 not in genes2i):
                 continue
-            if ref_gb_net[ref_gene1_i, ref_gene2_i] >= self.bg_net_score_cutoff:
-                i, j = genes2i[gene1], genes2i[gene2]
-                bg_net[i, j] = ref_gb_net[ref_gene1_i, ref_gene2_i]
-                interactions.append(f'{gene1}{self.sep}{gene2}')
+            i, j = genes2i[gene1], genes2i[gene2]
+            bg_net[i, j] = val
+            interactions.append(f'{gene1}{self.sep}{gene2}')
         return bg_net, interactions
 
     # CRISGI
@@ -300,34 +452,95 @@ class CRISGI():
         adata.var['highly_variable'] = hvg_mask
         adata.var['highly_variable_std'] = std
 
-    # CRISGI
-    def _prod(self, X, obs_is, row, col, obs_cutoff=100):
-        _, M = X.shape
-        if len(obs_is) > obs_cutoff:
-            X_tmp = X[obs_is,:]
-            R = np.dot(X_tmp.T, X_tmp)
-        else:
-            R = np.zeros((M, M))
-            for i in obs_is:
-                for j, k in zip(row, col):
-                    R[j, k] += X[i, j] * X[i, k]
-        return R
+    def _prod_edge_sums(self, X, obs_is, row, col, batch_size=256):
+        obs_arr = np.asarray(obs_is, dtype=np.intp)
+        n_sub = len(obs_arr)
+        n_edges = len(row)
+        if n_sub == 0 or n_edges == 0:
+            return np.zeros(n_edges, dtype=np.float64)
+        if n_sub == 1 and not issparse(X):
+            x1d = X[int(obs_arr[0])]
+            return np.asarray(x1d[row], dtype=np.float64) * np.asarray(x1d[col], dtype=np.float64)
+        acc = np.zeros(n_edges, dtype=np.float64)
+        for start in range(0, n_sub, batch_size):
+            sub_idx = obs_arr[start:min(start + batch_size, n_sub)]
+            X_sub = X[sub_idx, :]
+            if issparse(X_sub):
+                X_sub = X_sub.toarray()
+            x_row = np.asarray(X_sub[:, row], dtype=np.float64)
+            x_col = np.asarray(X_sub[:, col], dtype=np.float64)
+            acc += (x_row * x_col).sum(axis=0, dtype=np.float64)
+        return acc
 
     # CRISGI
-    def sparseR2entropy(self, R, row, col):
-        R_sum = R.sum(axis=0)
-        R_sum[R_sum == 0] = 1  # TBD, speed up
-        prob = R/R_sum
-        prob_row, prob_col = prob.nonzero()
-        tmp = np.array(prob.todense()[prob_row, prob_col]).reshape(-1)
-        val = - tmp * np.log(tmp)
-        entropy_matrix = csr_matrix((val, (prob_row, prob_col)), shape = R.shape)
-        n_neighbors = np.array((R != 0).sum(axis=0))
-        norm = np.log(n_neighbors)
-        norm[n_neighbors == 0] = 1
-        norm[n_neighbors == 1] = 1
-        gene_entropy = (np.array(entropy_matrix.sum(axis=0))/norm).reshape(-1)
-        interaction_entropy = (gene_entropy[row]+gene_entropy[col])/2
+    def _prod(self, X, obs_is, row, col, obs_cutoff=100, batch_size=256):
+        """Compute summed pairwise expression products on background network edges ``(row, col)``.
+
+        Accumulates in ``float64`` across cell batches for arbitrary population sizes
+        and returns a ``(M, M)`` sparse ``csr_matrix`` without allocating an ``M x M``
+        dense matrix.
+        """
+        _, M = X.shape
+        vals = self._prod_edge_sums(X, obs_is, row, col, batch_size=batch_size)
+        return csr_matrix((vals, (row, col)), shape=(M, M), dtype=np.float64)
+
+    # CRISGI
+    def sparseR2entropy(self, R, row, col, symmetric=True):
+        """Compute interaction-level local normalized Shannon entropy from sparse affinity matrix R.
+
+        When ``symmetric=True`` (default), node Shannon entropy is computed across the
+        full undirected 1-hop neighborhood ``N_1(mu)``. ``R`` may be upper-triangular,
+        lower-triangular, or already symmetric; one-sided off-diagonal entries are
+        mirrored once, while already-symmetric inputs preserve both off-diagonal and
+        diagonal weights without double-counting. Conflicting asymmetric matrices raise
+        ``ValueError``. Setting ``symmetric=False`` uses ``R`` as-is to reproduce
+        legacy v0.1.0 upper-triangular column behavior.
+        """
+        R_sp = R.tocsr().copy() if issparse(R) else csr_matrix(R)
+        if R_sp.ndim != 2 or R_sp.shape[0] != R_sp.shape[1]:
+            raise ValueError(f"R must be a square 2D matrix, got shape {R_sp.shape}.")
+        R_sp.sum_duplicates()
+        if symmetric:
+            R_in_coo = R_sp.tocoo()
+            nz_in = R_in_coo.data != 0
+            r_in = R_in_coo.row[nz_in]
+            c_in = R_in_coo.col[nz_in]
+            d_in = R_in_coo.data[nz_in]
+            has_upper = bool(np.any(r_in < c_in))
+            has_lower = bool(np.any(r_in > c_in))
+            if has_upper and has_lower:
+                diff = R_sp - R_sp.T
+                tol = 1e-12 * max(1.0, float(np.max(np.abs(d_in))))
+                if diff.nnz > 0 and float(np.max(np.abs(diff.data))) > tol:
+                    raise ValueError(
+                        "When symmetric=True, R must be upper-triangular, lower-triangular, or already symmetric."
+                    )
+                R_use = R_sp
+            elif has_upper or has_lower:
+                off_mask = r_in != c_in
+                diag_mask = ~off_mask
+                r_all = np.concatenate([r_in[off_mask], c_in[off_mask], r_in[diag_mask]])
+                c_all = np.concatenate([c_in[off_mask], r_in[off_mask], c_in[diag_mask]])
+                d_all = np.concatenate([d_in[off_mask], d_in[off_mask], d_in[diag_mask]])
+                R_use = csr_matrix((d_all, (r_all, c_all)), shape=R_sp.shape)
+            else:
+                R_use = R_sp
+        else:
+            R_use = R_sp
+        M = R_use.shape[0]
+        R_sum = np.asarray(R_use.sum(axis=0)).ravel()
+        R_sum_safe = np.where(R_sum == 0, 1.0, R_sum)
+        R_coo = R_use.tocoo()
+        nz = R_coo.data != 0
+        c_idx = R_coo.col[nz]
+        p = R_coo.data[nz] / R_sum_safe[c_idx]
+        # Avoid IEEE -1e-16 roundoff on degree-1 nodes where p == 1
+        val = np.where((p > 0) & (p < 1.0), -p * np.log(np.clip(p, 1e-300, 1.0)), 0.0)
+        entropy_sum = np.bincount(c_idx, weights=val, minlength=M)
+        n_neighbors = np.bincount(c_idx, minlength=M)
+        norm = np.where(n_neighbors <= 1, 1.0, np.log(np.maximum(n_neighbors, 2)))
+        gene_entropy = entropy_sum / norm
+        interaction_entropy = (gene_entropy[row] + gene_entropy[col]) / 2.0
         return interaction_entropy
 
     # CRISGI
@@ -366,6 +579,7 @@ class CRISGI():
                 edata_layer_ref = ref_group
             group_X = edata[edata.obs[groupby] == ref_group].layers[f'{edata_layer_ref}_{method}_entropy']
             mean_df[ref_group] = np.nansum(group_X, axis=0)
+        mean_maps = {g: mean_df[g].to_dict() for g in groups}
         for ref_group in groups:
             if self.class_type == 'time':
                 edata_layer_ref = self.ref_time
@@ -384,8 +598,8 @@ class CRISGI():
                 df['ref_group'] = ref_group
                 df['target_group'] = target_group
                 df['method'] = method
-                df['ref_group_mean'] = df['names'].apply(lambda x: mean_df[ref_group].to_dict()[x])
-                df['target_group_mean'] = df['names'].apply(lambda x: mean_df[target_group].to_dict()[x])
+                df['ref_group_mean'] = df['names'].map(mean_maps[ref_group])
+                df['target_group_mean'] = df['names'].map(mean_maps[target_group])
                 edata.uns[f'{method}_rank_genes_groups_{ref_group}_{target_group}'] = edata.uns['rank_genes_groups']
                 df_list.append(df)
 
@@ -653,10 +867,19 @@ class CRISGI():
                                     'GO_Cellular_Component_2023', 'GO_Biological_Process_2023',
                                     'MSigDB_Hallmark_2020'], 
                           method = "prod", prefix='test',
-                          split_interaction = True, min_size=5,):
+                          split_interaction = None, min_size=5,):
         df = pd.DataFrame(self.edata.layers[f'Ref_{method}_entropy'].T, columns=self.edata.obs_names,
                         index=self.edata.var_names)
-        if split_interaction :
+        if split_interaction is None:
+            if isinstance(gene_sets, dict):
+                var_set = set(self.edata.var_names)
+                members = [m for vals in gene_sets.values() for m in vals]
+                do_split = not (len(members) > 0 and all(m in var_set for m in members))
+            else:
+                do_split = True
+        else:
+            do_split = bool(split_interaction)
+        if do_split:
             gene1 = df.index.str.split(self.sep, n=1, regex=False).str[0]
             gene2 = df.index.str.split(self.sep, n=1, regex=False).str[1]
 
@@ -670,15 +893,17 @@ class CRISGI():
             df = df_combined.groupby(df_combined.index).mean()
 
 
+        out_subdir = os.path.join(self.out_dir, prefix)
         es = gp.gsva(data=df, gene_sets=gene_sets, min_size=min_size,
-                     outdir=self.out_dir + '/' + prefix)
+                     outdir=out_subdir)
         df = es.res2d
         if 'groupby' in self.__dict__:
-            df[self.groupby] = df['Name'].apply(lambda x: self.edata.obs[self.groupby].to_dict()[x])
+            df[self.groupby] = df['Name'].map(self.edata.obs[self.groupby].to_dict())
         #df['subject'] = df['Name'].apply(lambda x: x.split(' ')[0])
         #df['time'] = df['Name'].apply(lambda x: int(x.split(' ')[1]))
         df = df.sort_values(by=['ES'])
-        df.to_csv(f'./{self.out_dir}/{prefix}/prerank_gsva_interaction.csv')
+        os.makedirs(out_subdir, exist_ok=True)
+        df.to_csv(os.path.join(out_subdir, 'prerank_gsva_interaction.csv'))
         
         self.gp_es = es
         '''
@@ -702,15 +927,17 @@ class CRISGI():
     def obs_level_CT_rank_self(self, gene_sets, prefix='test', min_size=5,):
         df = pd.DataFrame(self.edata.X.T, columns=self.edata.obs_names,
                         index=self.edata.var_names)
+        out_subdir = os.path.join(self.out_dir, prefix)
         es = gp.gsva(data=df, gene_sets=gene_sets, min_size=min_size,
-                     outdir=self.out_dir + '/' + prefix)
+                     outdir=out_subdir)
         df = es.res2d
         if 'groupby' in self.__dict__:
-            df[self.groupby] = df['Name'].apply(lambda x: self.edata.obs[self.groupby].to_dict()[x])
+            df[self.groupby] = df['Name'].map(self.edata.obs[self.groupby].to_dict())
         #df['subject'] = df['Name'].apply(lambda x: x.split(' ')[0])
         #df['time'] = df['Name'].apply(lambda x: int(x.split(' ')[1]))
         df = df.sort_values(by=['ES'])
-        df.to_csv(f'./{self.out_dir}/{prefix}/prerank_gsva_interaction_self.csv')
+        os.makedirs(out_subdir, exist_ok=True)
+        df.to_csv(os.path.join(out_subdir, 'prerank_gsva_interaction_self.csv'))
         
         self.gp_self_es = es
         '''
@@ -959,7 +1186,7 @@ class CRISGI():
             X=edata.X[mask].copy(),
             obs=edata.obs.loc[mask].copy(),
             var=edata.var.copy(),
-            layers={k: v[mask] for k, v in edata.layers.items()}
+            layers={k: v[mask] for k, v in edata.layers.items() if k is not None}
         )
         
         if var == 'DER':
@@ -1029,20 +1256,20 @@ class CRISGITime(CRISGI):
 
 
     # CRISGITime
-    def calculate_entropy(self, ref_obs, test_obss, groupby, ref_time, layer='log1p'):
+    def calculate_entropy(self, ref_obs, test_obss, groupby, ref_time, layer='log1p', symmetric=True):
         print('reference observations', len(ref_obs))
         print('test population', len(test_obss))
         self.ref_time = ref_time
-        self.init_edata(test_obss, headers=['test', 'subject', 'time', groupby])
+        self.init_edata(test_obss, headers=['test', 'subject', 'time', groupby], layer=layer)
 
         for method in self.interaction_methods:
             if method in ['prod']:
-                self._calculate_entropy_by_prod(ref_obs, test_obss, method=method)
+                self._calculate_entropy_by_prod(ref_obs, test_obss, method=method, layer=layer, symmetric=symmetric)
             else:
                 raise ValueError(f"Unknown method: {method}")
 
     # CRISGITime
-    def _calculate_entropy_by_prod(self, ref_obs, test_obss, method='prod', layer='log1p', obs_cutoff=100):
+    def _calculate_entropy_by_prod(self, ref_obs, test_obss, method='prod', layer='log1p', obs_cutoff=100, symmetric=True):
         
         adata = self.adata
         edata = self.edata
@@ -1050,29 +1277,47 @@ class CRISGITime(CRISGI):
         bg_net = adata.varm['bg_net']
         row, col = bg_net.nonzero()
 
-        ref_obs_is = adata[ref_obs, :].obs.i.tolist()
+        obs_name_to_i = (
+            {name: idx for idx, name in enumerate(adata.obs_names)}
+            if adata.obs_names.is_unique else None
+        )
+        ref_obs_is = self._resolve_obs_indices(ref_obs, obs_name_to_i=obs_name_to_i)
         ref_n = len(ref_obs_is)
-        test_obss_is = [adata[test_obs, :].obs.i.tolist() for test_obs in test_obss]
+        if ref_n == 0:
+            raise ValueError("ref_obs must contain at least one observation.")
+
+        if hasattr(self, '_test_obss_is') and len(self._test_obss_is) == len(test_obss) == edata.n_obs:
+            test_obss_is = self._test_obss_is
+        else:
+            test_obss_is = []
+            for pop_idx, test_obs in enumerate(test_obss):
+                resolved = self._resolve_obs_indices(test_obs, obs_name_to_i=obs_name_to_i)
+                if len(resolved) == 0:
+                    raise ValueError(
+                        f"Test population at index {pop_idx} is empty; each population must contain at least one observation."
+                    )
+                test_obss_is.append(resolved)
+
         X = get_array(adata, layer=layer)
-        N, M = X.shape
+        _, M = X.shape
 
         gene_std = X[ref_obs_is].std(axis=0)
         ref_interaction_std = (gene_std[row]+gene_std[col])/2
 
         print_msg(f'---Calculating the entropy for reference group')
         
-        ref_R_sum = self._prod(X, ref_obs_is, row, col, obs_cutoff=obs_cutoff)
+        ref_edge_sum = self._prod_edge_sums(X, ref_obs_is, row, col)
 
-        ref_R_sparse = csr_matrix((ref_R_sum[row, col]/(ref_n), (row, col)), shape = (M, M))
-        ref_interaction_entropy = self.sparseR2entropy(ref_R_sparse, row, col)
+        ref_R_sparse = csr_matrix((ref_edge_sum / ref_n, (row, col)), shape=(M, M))
+        ref_interaction_entropy = self.sparseR2entropy(ref_R_sparse, row, col, symmetric=symmetric)
 
         for test_i, test_obs_is in enumerate(test_obss_is):
             print_msg(f'---Calculating the entropy for test population {test_i}, observations {len(test_obs_is)}')
 
-            R = self._prod(X, test_obs_is, row, col, obs_cutoff=obs_cutoff)
+            test_edge_sum = self._prod_edge_sums(X, test_obs_is, row, col)
             
-            R = csr_matrix(((R[row, col]+ref_R_sum[row, col])/(ref_n + len(test_obs_is)), (row, col)), shape = (M, M))
-            test_interaction_entropy = self.sparseR2entropy(R, row, col)
+            R = csr_matrix(((test_edge_sum + ref_edge_sum) / (ref_n + len(test_obs_is)), (row, col)), shape=(M, M))
+            test_interaction_entropy = self.sparseR2entropy(R, row, col, symmetric=symmetric)
             delta_entropy = np.abs(test_interaction_entropy - ref_interaction_entropy)
 
             gene_std = X[ref_obs_is + test_obs_is].std(axis=0)
