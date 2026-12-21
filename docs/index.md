@@ -32,7 +32,7 @@ For more detailed information, please refer to the [API Reference](api_reference
 
 ## 📑 Citation
 
-If you use CRISGI in your research, please cite the following paper:
+If you use CRISGI in your research, please cite the following [paper](https://doi.org/10.1186/s13059-026-04265-x):
 
 APA format:
 

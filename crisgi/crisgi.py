@@ -485,46 +485,42 @@ class CRISGI():
         return csr_matrix((vals, (row, col)), shape=(M, M), dtype=np.float64)
 
     # CRISGI
-    def sparseR2entropy(self, R, row, col, symmetric=True):
+    def sparseR2entropy(self, R, row, col):
         """Compute interaction-level local normalized Shannon entropy from sparse affinity matrix R.
 
-        When ``symmetric=True`` (default), node Shannon entropy is computed across the
-        full undirected 1-hop neighborhood ``N_1(mu)``. ``R`` may be upper-triangular,
-        lower-triangular, or already symmetric; one-sided off-diagonal entries are
-        mirrored once, while already-symmetric inputs preserve both off-diagonal and
-        diagonal weights without double-counting. Conflicting asymmetric matrices raise
-        ``ValueError``. Setting ``symmetric=False`` uses ``R`` as-is to reproduce
-        legacy v0.1.0 upper-triangular column behavior.
+        Node Shannon entropy is always computed across the full undirected 1-hop
+        neighborhood ``N_1(mu)``. ``R`` may be upper-triangular, lower-triangular,
+        or already symmetric; one-sided off-diagonal entries are mirrored once,
+        while already-symmetric inputs preserve both off-diagonal and diagonal
+        weights without double-counting. Conflicting asymmetric matrices raise
+        ``ValueError``.
         """
         R_sp = R.tocsr().copy() if issparse(R) else csr_matrix(R)
         if R_sp.ndim != 2 or R_sp.shape[0] != R_sp.shape[1]:
             raise ValueError(f"R must be a square 2D matrix, got shape {R_sp.shape}.")
         R_sp.sum_duplicates()
-        if symmetric:
-            R_in_coo = R_sp.tocoo()
-            nz_in = R_in_coo.data != 0
-            r_in = R_in_coo.row[nz_in]
-            c_in = R_in_coo.col[nz_in]
-            d_in = R_in_coo.data[nz_in]
-            has_upper = bool(np.any(r_in < c_in))
-            has_lower = bool(np.any(r_in > c_in))
-            if has_upper and has_lower:
-                diff = R_sp - R_sp.T
-                tol = 1e-12 * max(1.0, float(np.max(np.abs(d_in))))
-                if diff.nnz > 0 and float(np.max(np.abs(diff.data))) > tol:
-                    raise ValueError(
-                        "When symmetric=True, R must be upper-triangular, lower-triangular, or already symmetric."
-                    )
-                R_use = R_sp
-            elif has_upper or has_lower:
-                off_mask = r_in != c_in
-                diag_mask = ~off_mask
-                r_all = np.concatenate([r_in[off_mask], c_in[off_mask], r_in[diag_mask]])
-                c_all = np.concatenate([c_in[off_mask], r_in[off_mask], c_in[diag_mask]])
-                d_all = np.concatenate([d_in[off_mask], d_in[off_mask], d_in[diag_mask]])
-                R_use = csr_matrix((d_all, (r_all, c_all)), shape=R_sp.shape)
-            else:
-                R_use = R_sp
+        R_in_coo = R_sp.tocoo()
+        nz_in = R_in_coo.data != 0
+        r_in = R_in_coo.row[nz_in]
+        c_in = R_in_coo.col[nz_in]
+        d_in = R_in_coo.data[nz_in]
+        has_upper = bool(np.any(r_in < c_in))
+        has_lower = bool(np.any(r_in > c_in))
+        if has_upper and has_lower:
+            diff = R_sp - R_sp.T
+            tol = 1e-12 * max(1.0, float(np.max(np.abs(d_in))))
+            if diff.nnz > 0 and float(np.max(np.abs(diff.data))) > tol:
+                raise ValueError(
+                    "R must be upper-triangular, lower-triangular, or already symmetric for undirected entropy calculation."
+                )
+            R_use = R_sp
+        elif has_upper or has_lower:
+            off_mask = r_in != c_in
+            diag_mask = ~off_mask
+            r_all = np.concatenate([r_in[off_mask], c_in[off_mask], r_in[diag_mask]])
+            c_all = np.concatenate([c_in[off_mask], r_in[off_mask], c_in[diag_mask]])
+            d_all = np.concatenate([d_in[off_mask], d_in[off_mask], d_in[diag_mask]])
+            R_use = csr_matrix((d_all, (r_all, c_all)), shape=R_sp.shape)
         else:
             R_use = R_sp
         M = R_use.shape[0]
@@ -1256,7 +1252,7 @@ class CRISGITime(CRISGI):
 
 
     # CRISGITime
-    def calculate_entropy(self, ref_obs, test_obss, groupby, ref_time, layer='log1p', symmetric=True):
+    def calculate_entropy(self, ref_obs, test_obss, groupby, ref_time, layer='log1p'):
         print('reference observations', len(ref_obs))
         print('test population', len(test_obss))
         self.ref_time = ref_time
@@ -1264,12 +1260,12 @@ class CRISGITime(CRISGI):
 
         for method in self.interaction_methods:
             if method in ['prod']:
-                self._calculate_entropy_by_prod(ref_obs, test_obss, method=method, layer=layer, symmetric=symmetric)
+                self._calculate_entropy_by_prod(ref_obs, test_obss, method=method, layer=layer)
             else:
                 raise ValueError(f"Unknown method: {method}")
 
     # CRISGITime
-    def _calculate_entropy_by_prod(self, ref_obs, test_obss, method='prod', layer='log1p', obs_cutoff=100, symmetric=True):
+    def _calculate_entropy_by_prod(self, ref_obs, test_obss, method='prod', layer='log1p', obs_cutoff=100):
         
         adata = self.adata
         edata = self.edata
@@ -1309,7 +1305,7 @@ class CRISGITime(CRISGI):
         ref_edge_sum = self._prod_edge_sums(X, ref_obs_is, row, col)
 
         ref_R_sparse = csr_matrix((ref_edge_sum / ref_n, (row, col)), shape=(M, M))
-        ref_interaction_entropy = self.sparseR2entropy(ref_R_sparse, row, col, symmetric=symmetric)
+        ref_interaction_entropy = self.sparseR2entropy(ref_R_sparse, row, col)
 
         for test_i, test_obs_is in enumerate(test_obss_is):
             print_msg(f'---Calculating the entropy for test population {test_i}, observations {len(test_obs_is)}')
@@ -1317,7 +1313,7 @@ class CRISGITime(CRISGI):
             test_edge_sum = self._prod_edge_sums(X, test_obs_is, row, col)
             
             R = csr_matrix(((test_edge_sum + ref_edge_sum) / (ref_n + len(test_obs_is)), (row, col)), shape=(M, M))
-            test_interaction_entropy = self.sparseR2entropy(R, row, col, symmetric=symmetric)
+            test_interaction_entropy = self.sparseR2entropy(R, row, col)
             delta_entropy = np.abs(test_interaction_entropy - ref_interaction_entropy)
 
             gene_std = X[ref_obs_is + test_obs_is].std(axis=0)
