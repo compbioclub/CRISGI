@@ -177,7 +177,13 @@ def draw_gene_network(crisgi_obj, target_group,
                       method='prod', test_type='TER',
                       n_top_interactions=100, rdf=None,
                     cmap='viridis'):
-    net = Network(notebook=True, height='1000px', width='1000px', cdn_resources='in_line')
+    net = Network(
+        notebook=True,
+        height='1000px',
+        width='1000px',
+        cdn_resources='in_line',
+        directed=getattr(crisgi_obj, 'directed', False),
+    )
     print(crisgi_obj.edata)
     df = crisgi_obj.edata.uns[f'{method}_{crisgi_obj.groupby}_{target_group}_DER_df']
     df = df[(df.method == method) & df['DER']]
@@ -193,8 +199,9 @@ def draw_gene_network(crisgi_obj, target_group,
     label = rdf['module'].unique()
     label_colors = dict(zip(set(label), sns.color_palette(cmap, len(set(label)))))
 
+    sep = getattr(crisgi_obj, 'sep', '_')
     for interaction in interaction_list:
-        gene1, gene2 = interaction.split('_')
+        gene1, gene2 = interaction.split(sep)
 
         net.add_node(gene1, label=gene1, font={'size': 30}, 
                      size=5, borderWidth=1, color='gray', borderColor='gray')

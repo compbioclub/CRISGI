@@ -21,6 +21,8 @@ The `CRISGI` class initializes and preprocesses gene expression data for downstr
 | `class_type`           | str             | Type of classification task (e.g., `'time'`). Default is `'time'`.                            |
 | `dataset`              | str             | Dataset identifier. Default is `'test'`.                                                      |
 | `out_dir`              | str             | Output directory for results. Default is `'./out'`.                                           |
+| `sep`                  | str             | Delimiter separating `gene1` and `gene2` in interaction strings (e.g., `'_'` or `'->'`). Default is `'_'`. |
+| `directed`             | bool            | Whether to treat the background network as a directed graph (`row = source -> col = target`). Default is `False` (undirected). When `True`, provide a directed `interactions` list, `bg_net` matrix, or `adata.varm['bg_net']`; edge direction and reciprocal loops (`A->B` and `B->A`) are preserved. |
 
 ## Return Type
 
@@ -40,6 +42,8 @@ Initializes a `CRISGI` object with preprocessed data and background network read
 - `class_type`: Classification type.
 - `out_dir`: Output directory path.
 - `bg_net_score_cutoff`: Background network score cutoff.
+- `sep`: Delimiter used in interaction names.
+- `directed`: Whether the background network is modeled as a directed graph (`False` by default).
 
 ## Example
 
@@ -50,18 +54,24 @@ from crisgi import CRISGI
 # Load your single-cell data into an AnnData object
 adata = ad.read_h5ad('example_data.h5ad')
 
-# Initialize CRISGI with default parameters
+# Initialize CRISGI with default undirected STRING background network
 crisgi = CRISGI(
     adata=adata,
     n_hvg=3000,
-    n_pcs=20,
     organism='human',
     class_type='time',
     dataset='my_dataset',
     out_dir='./crisgi_output'
 )
 
-# The object is now ready for further analysis
-print(crisgi.adata)
-print(crisgi.interaction_methods)
+# Or initialize with a directed signaling pathway (source -> target)
+directed_edges = ['EGFR->KRAS', 'KRAS->RAF1', 'RAF1->MAP2K1', 'MAP2K1->MAPK1']
+crisgi_dir = CRISGI(
+    adata=adata,
+    interactions=directed_edges,
+    n_hvg=None,
+    sep='->',
+    directed=True,
+    out_dir='./crisgi_directed_output'
+)
 ```

@@ -12,7 +12,10 @@ crisgi_obj.calculate_entropy(
 )
 ```
 
-Calculates the entropy changes of gene-gene interactions between a reference group and one or more test populations within a bulk, single-cell, or spatial transcriptomics dataset. This function initializes the entropy data structure, computes local node Shannon entropy across the full symmetric 1st-order neighborhood `N_1(mu)` of the undirected background network for the reference and test populations, and stores the results for downstream analysis.
+Calculates the entropy changes of gene-gene interactions between a reference group and one or more test populations within a bulk, single-cell, or spatial transcriptomics dataset. This function initializes the entropy data structure, computes local normalized Shannon entropy for the reference and test populations, and stores the results for downstream analysis.
+
+- **Undirected mode (`directed=False`, default)**: Symmetrizes the sparse affinity matrix `R` across the full 1st-order neighborhood `N_1(mu)` (without double-counting) and computes interaction entropy as `(H_u + H_v) / 2`.
+- **Directed mode (`directed=True`)**: Uses `R[source, target]` directly without symmetrization (`row = source`, `col = target`). Computes source out-entropy `H_out(u)` over outgoing neighbors (row aggregation) and target in-entropy `H_in(v)` over incoming neighbors (column aggregation), returning flow-matched edge entropy `(H_out(u) + H_in(v)) / 2`.
 
 ## Parameters
 

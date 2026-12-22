@@ -14,7 +14,7 @@ The `CRISGITime` class extends the `CRISGI` base class to provide time-based mod
 | `ae_path`    | str      | Path to a pre-trained autoencoder model (optional, used for CNN-based models).               |
 | `mlp_path`   | str      | Path to a pre-trained MLP model (optional, used for CNN-based models).                       |
 | `model_path` | str      | Path to a pre-trained logistic regression model (optional, used for logistic model).         |
-| `**kwargs`   | dict     | Additional keyword arguments passed to the base `CRISGI` class.                              |
+| `**kwargs`   | dict     | Additional keyword arguments passed to the base `CRISGI` class (e.g., `interactions`, `bg_net`, `n_hvg`, `sep='_'`, `directed=False`). |
 
 ## Return type
 
@@ -31,7 +31,11 @@ An instance of the `CRISGITime` class, initialized with the specified data, mode
 - `model_type`: Type of model selected.
 - `model`: Instantiated model object (CNNModel, SimpleCNNModel, or LogisticModel).
 - `out_dir`: Output directory for results.
-- Other attributes inherited from `CRISGI` (e.g., `interaction_methods`, `organism`, `n_threads`, etc.).
+- Other attributes inherited from `CRISGI` (e.g., `interaction_methods`, `organism`, `n_threads`, `directed`, etc.).
+
+## Directed Network Mode
+
+Set `directed=True` together with a directed `interactions` list (e.g. `source -> target` pathway edges) or a directed `bg_net` adjacency matrix (`row = source`, `col = target`). In directed mode, `CRISGITime` preserves edge direction and reciprocal loops, computes source out-entropy and target in-entropy for each directed edge, and renders directed arrows in `draw_gene_network`.
 
 ## Example
 

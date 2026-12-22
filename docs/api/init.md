@@ -19,6 +19,8 @@ __init__(
     class_type="time",
     dataset="test",
     out_dir="./out",
+    sep="_",
+    directed=False,
 )
 ```
 
@@ -41,6 +43,8 @@ Initializes a CRISGI object for single-cell gene interaction analysis. Sets up t
 | class_type          | str             | Type of analysis class (default: 'time').                                                    |
 | dataset             | str             | Dataset identifier (default: 'test').                                                        |
 | out_dir             | str             | Output directory for results (default: './out').                                             |
+| sep                 | str             | Delimiter separating `gene1` and `gene2` in interaction strings (default: `'_'`).            |
+| directed            | bool            | Whether to treat the background network as a directed graph (`row = source -> col = target`, default: `False`). When `True`, supply a directed `interactions` list, `bg_net`, or `adata.varm['bg_net']`. |
 
 ### Return type
 
@@ -60,7 +64,9 @@ Initializes the CRISGI object and prepares it for downstream analysis.
 - `class_type`: Type of analysis class.
 - `out_dir`: Output directory path.
 - `bg_net_score_cutoff`: Score cutoff for background network.
-- `adata.varm['bg_net']`: Background network matrix.
+- `sep`: Delimiter separating endpoint genes in interaction names.
+- `directed`: Whether the background network is directed (`False` by default).
+- `adata.varm['bg_net']`: Background network matrix (`csr_matrix`; upper-triangular in undirected mode, full directed `row -> col` adjacency in directed mode).
 
 ### Example
 

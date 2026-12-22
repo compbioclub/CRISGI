@@ -55,6 +55,7 @@ class CRISGI():
                  dataset='test',
                  out_dir='./out',
                  sep='_',
+                 directed=False,
                  ):
 
         adata = adata.copy()
@@ -66,6 +67,7 @@ class CRISGI():
         self.n_threads = n_threads
         self.dataset = dataset
         self.class_type = class_type
+        self.directed = bool(directed)
         if sep is None:
             raise ValueError('sep must be a non-empty string.')
         self.sep = str(sep)
@@ -80,6 +82,25 @@ class CRISGI():
 
         self.load_bg_net(bg_net, bg_net_method, bg_net_score_cutoff, interactions, genes)
 
+    def _normalize_bg_net(self, raw_bg_net):
+        bg_sp = raw_bg_net.tocsr().copy() if issparse(raw_bg_net) else csr_matrix(raw_bg_net)
+        if bg_sp.ndim != 2 or bg_sp.shape[0] != bg_sp.shape[1]:
+            raise ValueError(f"bg_net must be a square 2D matrix, got shape {bg_sp.shape}.")
+        if bg_sp.shape[0] != self.adata.n_vars:
+            raise ValueError(
+                f"bg_net shape {bg_sp.shape} does not match adata.n_vars ({self.adata.n_vars})."
+            )
+        bg_sp.sum_duplicates()
+        bg_sp.eliminate_zeros()
+        if self.directed:
+            return bg_sp
+        coo = bg_sp.tocoo()
+        has_upper = bool(np.any(coo.row < coo.col))
+        has_lower = bool(np.any(coo.row > coo.col))
+        if has_lower and not has_upper:
+            bg_sp = bg_sp.T.tocsr()
+        return sp_triu(bg_sp, format='csr')
+
     def load_bg_net(self, bg_net, bg_net_method, bg_net_score_cutoff, interactions, genes):
         self.bg_net_score_cutoff = bg_net_score_cutoff
 
@@ -89,6 +110,12 @@ class CRISGI():
 
         if 'bg_net' not in self.adata.varm:
             if bg_net is None:
+                if self.directed:
+                    raise ValueError(
+                        f"bg_net_method='{bg_net_method}' constructs an undirected network and cannot be used "
+                        "with directed=True. Provide a directed 'interactions' list, 'bg_net' matrix, or "
+                        "adata.varm['bg_net']."
+                    )
                 if genes is None:
                     if 'highly_variable' in self.adata.var:
                         genes = self.adata.var_names[self.adata.var['highly_variable']]
@@ -98,7 +125,7 @@ class CRISGI():
                 self.adata = self.adata[:, self.adata.var_names.isin(genes)]
                 genes = np.array(list(set(genes).intersection(self.adata.var_names)))
                 genes = np.sort(genes)
-                self.adata = self.adata[:, genes]
+                self.adata = self.adata[:, genes].copy()
                 self.adata.var['i'] = range(self.adata.shape[1])
                 if bg_net_method == 'stringdb':
                     bg_net, _ = self.load_bg_net_from_genes(genes)
@@ -106,10 +133,10 @@ class CRISGI():
                     bg_net, _ = self.load_bg_net_from_correlation(genes)
                 else:
                     raise ValueError(f'bg_net_method {bg_net_method} is not supported!')
-                    
+            else:
+                bg_net = self._normalize_bg_net(bg_net)
         else:
-            existing_bg = self.adata.varm['bg_net']
-            bg_net = sp_triu(existing_bg, format='csr') if issparse(existing_bg) else csr_matrix(np.triu(existing_bg))
+            bg_net = self._normalize_bg_net(self.adata.varm['bg_net'])
         self.adata.varm['bg_net'] = bg_net 
         print_msg(f'The number of edge for bg_net is {bg_net.count_nonzero()}.')
 
@@ -298,10 +325,14 @@ class CRISGI():
 
     # CRISGI
     def load_bg_net_from_interactions(self, interactions):
-        """Construct an upper-triangular undirected background network from interaction strings.
+        """Construct a background network matrix from interaction strings.
 
-        Reverse-ordered gene pairs (``gene2_gene1``) are canonicalized to upper-triangular
-        order (``i < j``), and self-loop interactions (``gene_gene``) are excluded.
+        - When ``self.directed`` is ``False`` (default), reverse-ordered gene pairs
+          (``gene2_gene1``) are canonicalized to upper-triangular order (``i < j``).
+        - When ``self.directed`` is ``True``, edge direction ``gene1 -> gene2`` is
+          preserved at ``bg_net[row=source, col=target]`` without swapping endpoints,
+          allowing reciprocal edges (``gene1 -> gene2`` and ``gene2 -> gene1``).
+        Self-loop interactions (``gene_gene``) are excluded in both modes.
         """
         print_msg('load bg_net by looping interactions.')
         var_set = set(self.adata.var_names)
@@ -333,7 +364,7 @@ class CRISGI():
                 i, j = gene2i[gene1], gene2i[gene2]
                 if i == j:
                     continue
-                if i > j:
+                if not self.directed and i > j:
                     i, j = j, i
                 bg_net[i, j] = 1
         return bg_net
@@ -484,26 +515,66 @@ class CRISGI():
         vals = self._prod_edge_sums(X, obs_is, row, col, batch_size=batch_size)
         return csr_matrix((vals, (row, col)), shape=(M, M), dtype=np.float64)
 
+    def _axis_normalized_entropy(self, idx, data, n_nodes):
+        if len(idx) == 0:
+            return np.zeros(n_nodes, dtype=np.float64)
+        totals = np.bincount(idx, weights=data, minlength=n_nodes)
+        totals_safe = np.where(totals == 0, 1.0, totals)
+        p = data / totals_safe[idx]
+        # Avoid IEEE -1e-16 roundoff on degree-1 nodes where p == 1
+        val = np.where((p > 0) & (p < 1.0), -p * np.log(np.clip(p, 1e-300, 1.0)), 0.0)
+        entropy_sum = np.bincount(idx, weights=val, minlength=n_nodes)
+        n_neighbors = np.bincount(idx, minlength=n_nodes)
+        norm = np.where(n_neighbors <= 1, 1.0, np.log(np.maximum(n_neighbors, 2)))
+        return np.clip(entropy_sum / norm, 0.0, 1.0)
+
     # CRISGI
-    def sparseR2entropy(self, R, row, col):
+    def sparseR2entropy(self, R, row, col, directed=None):
         """Compute interaction-level local normalized Shannon entropy from sparse affinity matrix R.
 
-        Node Shannon entropy is always computed across the full undirected 1-hop
-        neighborhood ``N_1(mu)``. ``R`` may be upper-triangular, lower-triangular,
-        or already symmetric; one-sided off-diagonal entries are mirrored once,
-        while already-symmetric inputs preserve both off-diagonal and diagonal
-        weights without double-counting. Conflicting asymmetric matrices raise
-        ``ValueError``.
+        Parameters
+        ----------
+        R : scipy.sparse.spmatrix or np.ndarray
+            Square ``(M, M)`` non-negative affinity matrix on background edges.
+        row, col : array-like of int
+            Endpoint gene indices of the interactions to return. In directed mode,
+            ``row`` indexes source genes and ``col`` indexes target genes (``row -> col``).
+        directed : bool or None, default None
+            Whether to treat ``R`` as a directed network (``row = source``, ``col = target``).
+            Defaults to ``self.directed`` (which defaults to ``False``).
+
+            - ``directed=False`` (undirected): ``R`` may be upper-triangular, lower-triangular,
+              or already symmetric; one-sided off-diagonal entries are mirrored once without
+              double-counting, and node Shannon entropy is computed across the full undirected
+              1-hop neighborhood ``N_1(mu)``, returning ``(H_u + H_v) / 2``. Conflicting
+              asymmetric inputs raise ``ValueError``.
+            - ``directed=True`` (directed): ``R`` is used directly as ``R[source, target]``
+              without symmetrization. Computes source out-entropy ``H_out(u)`` across outgoing
+              neighbors (row aggregation) and target in-entropy ``H_in(v)`` across incoming
+              neighbors (column aggregation), returning flow-matched edge entropy
+              ``(H_out(u) + H_in(v)) / 2``.
         """
+        use_directed = getattr(self, 'directed', False) if directed is None else bool(directed)
         R_sp = R.tocsr().copy() if issparse(R) else csr_matrix(R)
         if R_sp.ndim != 2 or R_sp.shape[0] != R_sp.shape[1]:
             raise ValueError(f"R must be a square 2D matrix, got shape {R_sp.shape}.")
         R_sp.sum_duplicates()
+        M = R_sp.shape[0]
+
         R_in_coo = R_sp.tocoo()
         nz_in = R_in_coo.data != 0
         r_in = R_in_coo.row[nz_in]
         c_in = R_in_coo.col[nz_in]
-        d_in = R_in_coo.data[nz_in]
+        d_in = np.asarray(R_in_coo.data[nz_in], dtype=np.float64)
+        if d_in.size > 0 and (not np.all(np.isfinite(d_in)) or np.any(d_in < 0)):
+            raise ValueError("R must contain finite non-negative weights.")
+
+        if use_directed:
+            out_entropy = self._axis_normalized_entropy(r_in, d_in, M)
+            in_entropy = self._axis_normalized_entropy(c_in, d_in, M)
+            interaction_entropy = (out_entropy[row] + in_entropy[col]) / 2.0
+            return interaction_entropy
+
         has_upper = bool(np.any(r_in < c_in))
         has_lower = bool(np.any(r_in > c_in))
         if has_upper and has_lower:
@@ -513,29 +584,15 @@ class CRISGI():
                 raise ValueError(
                     "R must be upper-triangular, lower-triangular, or already symmetric for undirected entropy calculation."
                 )
-            R_use = R_sp
+            c_use, d_use = c_in, d_in
         elif has_upper or has_lower:
             off_mask = r_in != c_in
-            diag_mask = ~off_mask
-            r_all = np.concatenate([r_in[off_mask], c_in[off_mask], r_in[diag_mask]])
-            c_all = np.concatenate([c_in[off_mask], r_in[off_mask], c_in[diag_mask]])
-            d_all = np.concatenate([d_in[off_mask], d_in[off_mask], d_in[diag_mask]])
-            R_use = csr_matrix((d_all, (r_all, c_all)), shape=R_sp.shape)
+            c_use = np.concatenate([c_in, r_in[off_mask]])
+            d_use = np.concatenate([d_in, d_in[off_mask]])
         else:
-            R_use = R_sp
-        M = R_use.shape[0]
-        R_sum = np.asarray(R_use.sum(axis=0)).ravel()
-        R_sum_safe = np.where(R_sum == 0, 1.0, R_sum)
-        R_coo = R_use.tocoo()
-        nz = R_coo.data != 0
-        c_idx = R_coo.col[nz]
-        p = R_coo.data[nz] / R_sum_safe[c_idx]
-        # Avoid IEEE -1e-16 roundoff on degree-1 nodes where p == 1
-        val = np.where((p > 0) & (p < 1.0), -p * np.log(np.clip(p, 1e-300, 1.0)), 0.0)
-        entropy_sum = np.bincount(c_idx, weights=val, minlength=M)
-        n_neighbors = np.bincount(c_idx, minlength=M)
-        norm = np.where(n_neighbors <= 1, 1.0, np.log(np.maximum(n_neighbors, 2)))
-        gene_entropy = entropy_sum / norm
+            c_use, d_use = c_in, d_in
+
+        gene_entropy = self._axis_normalized_entropy(c_use, d_use, M)
         interaction_entropy = (gene_entropy[row] + gene_entropy[col]) / 2.0
         return interaction_entropy
 

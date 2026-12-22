@@ -5,7 +5,7 @@ with open("README.md", "r", encoding="utf-8") as fh:
 
 setup(
     name='crisgi',
-    version='0.2.0',
+    version='0.3.0',
     author='Lyu C., Jiang A., Ng K. H., Liu X., Liu X., Chen L.',
     author_email='',
     description='Charting critical transient gene interactions in disease progression across bulk, single-cell, and spatial transcriptomics',
@@ -25,7 +25,6 @@ setup(
     classifiers=[
         "Development Status :: 4 - Beta",
         "Intended Audience :: Science/Research",
-        "License :: OSI Approved :: MIT License",
         "Operating System :: OS Independent",
         "Programming Language :: Python :: 3",
         "Programming Language :: Python :: 3.9",
