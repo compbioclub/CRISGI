@@ -504,7 +504,7 @@ class CRISGI():
         return acc
 
     # CRISGI
-    def _prod(self, X, obs_is, row, col, obs_cutoff=100, batch_size=256):
+    def _prod(self, X, obs_is, row, col, batch_size=256):
         """Compute summed pairwise expression products on background network edges ``(row, col)``.
 
         Accumulates in ``float64`` across cell batches for arbitrary population sizes
@@ -1322,7 +1322,7 @@ class CRISGITime(CRISGI):
                 raise ValueError(f"Unknown method: {method}")
 
     # CRISGITime
-    def _calculate_entropy_by_prod(self, ref_obs, test_obss, method='prod', layer='log1p', obs_cutoff=100):
+    def _calculate_entropy_by_prod(self, ref_obs, test_obss, method='prod', layer='log1p'):
         
         adata = self.adata
         edata = self.edata

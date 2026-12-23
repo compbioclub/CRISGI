@@ -4,7 +4,7 @@ Welcome to the official documentation of Charting CRItical tranSient Gene Intera
 
 ## 🗺️ Overview
 
-![Figure1](./docs/figure/Figure1.png)
+![Figure1](https://compbioclub.github.io/CRISGI/figure/Figure1.png)
 
 Critical transitions (CTs) in gene regulatory networks (GRNs) presage abrupt disease shifts, yet existing tools rank signals unsupervised at gene/module level, use unweighted enrichments, and underuse multimodal data. We present CRISGI, which models interaction-level critical transition dynamics across bulk, single-cell, and spatial transcriptomics, providing phenotype- and observation-level critical transition-score rank enrichment and critical transition presence/onset prediction. CRISGI outperforms existing methods on in silico benchmarks, prioritizes 128 symptom-onset-predictive interactions in H3N2 influenza with eight external validation datasets, uncovers stage-specific survival-linked interactions across TCGA cohorts, highlights CDK–FOXO interactions in colorectal cancer cells, and links LUM-centric interactions to invasive breast-tumor regions, yielding testable mechanistic hypotheses.
 
